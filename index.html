@@ -53,7 +53,7 @@
        <b>Tilt</b> the phone to steer the rings. Hook every ring on a peg!</p>
     <div id="levels"></div>
     <button id="playBtn" class="big">Play</button>
-    <p class="hint"><span id="ver"></span> · Keyboard: A / L pump · hold ← → to turn the tank · Esc menu</p>
+    <p class="hint"><span id="ver"></span><span id="keysHint"> · Keyboard: A / L pump · hold ← → to turn the tank · Esc menu</span></p>
   </div>
 </div>
 
@@ -67,6 +67,7 @@
     <button id="tiltBtn">Tilt: On</button>
     <button id="flipBtn">Flip tilt</button>
     <button id="soundBtn">Sound: On</button>
+    <button id="buzzBtn">Vibrate: On</button>
     <p class="hint" id="tiltInfo"></p>
   </div>
 </div>
@@ -86,7 +87,8 @@
 
 <script>
 "use strict";
-const VERSION = "v0.12";   // bump on every push so testers can see which build they have
+const VERSION = "v0.13";   // bump on every push so testers can see which build they have
+const DEBUG = typeof location !== "undefined" && /[?&]debug\b/.test(location.search);   // ?debug: sensor readout and build number in play
 // ---------- World constants ----------
 const W = 1600, H = 900;
 const TANK = { x: 170, y: 84, w: 1260, h: 770 };
@@ -264,9 +266,10 @@ let gx = 0, gy = G;
 let tilt = 0, keyTilt = 0, tiltOn = true, tiltFlip = false, soundOn = true;
 let rawAngle = 0, neutral = 0, haveMotion = false;
 const keys = {};
+let buzzOn = true;
 try { const o = JSON.parse(localStorage.getItem('ringsplash_opts')||'null');
-  if (o){ tiltOn=o.tiltOn!==false; tiltFlip=!!o.tiltFlip; soundOn=o.soundOn!==false; neutral=o.neutral||0; } } catch(e){}
-function saveOpts(){ try{ localStorage.setItem('ringsplash_opts', JSON.stringify({tiltOn,tiltFlip,soundOn,neutral})); }catch(e){} }
+  if (o){ tiltOn=o.tiltOn!==false; tiltFlip=!!o.tiltFlip; soundOn=o.soundOn!==false; buzzOn=o.buzzOn!==false; neutral=o.neutral||0; } } catch(e){}
+function saveOpts(){ try{ localStorage.setItem('ringsplash_opts', JSON.stringify({tiltOn,tiltFlip,soundOn,buzzOn,neutral})); }catch(e){} }
 
 function shade(hex, f){
   const n = parseInt(hex.slice(1),16);
@@ -307,7 +310,7 @@ function updateHeld(){
   if (keys.a||keys.z) h[0]=true;
   if (keys.l||keys.m) h[1]=true;
   jets.forEach((j,k)=>{
-    if (h[k] && !j.held && state==='play'){ pumps++; }
+    if (h[k] && !j.held && state==='play'){ pumps++; bloop(k); buzz(8); }
     j.held = h[k];
   });
 }
@@ -395,7 +398,7 @@ async function goFullscreen(){
 }
 
 // ---------- Audio ----------
-let AC=null, master=null; const jetNodes=[];
+let AC=null, master=null, ambG=null, ambLP=null; const jetNodes=[];
 function ensureAudio(){
   if (AC){ if (AC.state==='suspended') AC.resume(); return; }
   try {
@@ -412,6 +415,11 @@ function ensureAudio(){
       src.connect(bp); bp.connect(g); out.connect(master); src.start();
       jetNodes.push({g,bp});
     }
+    // soft underwater hum while playing: the same noise, lowpassed and slowly wavering
+    const src=AC.createBufferSource(); src.buffer=buf; src.loop=true; src.playbackRate.value=0.5;
+    const lp=AC.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=260; lp.Q.value=0.7;
+    ambG=AC.createGain(); ambG.gain.value=0; src.connect(lp); lp.connect(ambG); ambG.connect(master); src.start();
+    ambLP=lp;
   } catch(e){ AC=null; }
 }
 function plink(freq, when=0, vol=0.25){
@@ -422,9 +430,33 @@ function plink(freq, when=0, vol=0.25){
   g.gain.setValueAtTime(0.0001,t0); g.gain.exponentialRampToValueAtTime(vol,t0+0.01); g.gain.exponentialRampToValueAtTime(0.0001,t0+0.35);
   o.connect(g); g.connect(master); o.start(t0); o.stop(t0+0.4);
 }
+function buzz(p){ if (!buzzOn) return; try{ navigator.vibrate && navigator.vibrate(p); }catch(e){} }
+function bloop(k){   // a pump press: a short rounded drop in pitch, panned to its side
+  if (!AC || !soundOn) return;
+  const t0=AC.currentTime, o=AC.createOscillator(), g=AC.createGain();
+  o.type='sine'; o.frequency.setValueAtTime(240,t0); o.frequency.exponentialRampToValueAtTime(90,t0+0.16);
+  g.gain.setValueAtTime(0.0001,t0); g.gain.exponentialRampToValueAtTime(0.32,t0+0.015); g.gain.exponentialRampToValueAtTime(0.0001,t0+0.22);
+  let out=g; if (AC.createStereoPanner){ const pn=AC.createStereoPanner(); pn.pan.value=k?0.6:-0.6; g.connect(pn); out=pn; }
+  o.connect(g); out.connect(master); o.start(t0); o.stop(t0+0.25);
+}
+function blip(){   // a tiny bubble pop
+  if (!AC || !soundOn) return;
+  const t0=AC.currentTime, o=AC.createOscillator(), g=AC.createGain(), f=900+Math.random()*900;
+  o.type='sine'; o.frequency.setValueAtTime(f,t0); o.frequency.exponentialRampToValueAtTime(f*2.2,t0+0.05);
+  g.gain.setValueAtTime(0.0001,t0); g.gain.exponentialRampToValueAtTime(0.05,t0+0.005); g.gain.exponentialRampToValueAtTime(0.0001,t0+0.07);
+  o.connect(g); g.connect(master); o.start(t0); o.stop(t0+0.08);
+}
+function click(){ if (!AC || !soundOn) return; plink(520, 0, 0.12); }
+function winJingle(stars){
+  const notes=[523,659,784,1047];
+  notes.forEach((f,i)=>plink(f, i*0.11, 0.2));
+  for (let i=0;i<stars;i++) plink(1319*Math.pow(1.12,i), 0.55+i*0.22, 0.24);
+  buzz([30,70,30,70,60]);
+}
 function updateAudio(){
   if (!AC) return;
   const now = AC.currentTime;
+  if (ambG){ ambG.gain.setTargetAtTime(state==='play' ? 0.16 : 0, now, 0.4); ambLP.frequency.setTargetAtTime(220 + 60*Math.sin(now*0.4), now, 0.5); }
   jetNodes.forEach((n,k)=>{
     const s = state==='play' ? jets[k].s : 0;
     n.g.gain.setTargetAtTime(s*0.5, now, 0.03);
@@ -435,7 +467,7 @@ function updateAudio(){
 // ---------- Simulation ----------
 function threadFeedback(){
   plink(700 + Math.random()*500);
-  try{ navigator.vibrate && navigator.vibrate(18); }catch(e){}
+  buzz(18);
 }
 
 // ---------- Rigid-body ring physics ----------
@@ -740,7 +772,7 @@ function step(dt){
     if (Math.random() < s*dt*110) bubbles.push({ x:NOZ[k]+(Math.random()-.5)*24, y:NOZY[k]-14, r:3+Math.random()*9*s,
       vx:(Math.random()-.5)*120, vy:-350-Math.random()*350*s, ph:Math.random()*6 });
   }
-  if (Math.random() < dt*1.5){ const x = TANK.x+40+Math.random()*(TANK.w-80); bubbles.push({x, y:floorY(x)-4, r:2+Math.random()*3, vx:0, vy:-60, ph:Math.random()*6}); }
+  if (Math.random() < dt*1.5){ if (bubbles.length % 3 === 0) blip(); const x = TANK.x+40+Math.random()*(TANK.w-80); bubbles.push({x, y:floorY(x)-4, r:2+Math.random()*3, vx:0, vy:-60, ph:Math.random()*6}); }
   for (const b of bubbles){
     b.vy += (-130 - b.vy)*Math.min(1,dt*1.8); b.vx *= Math.exp(-2*dt);
     b.x += (b.vx + Math.sin(t*6+b.ph)*30)*dt; b.y += b.vy*dt;
@@ -1043,7 +1075,7 @@ function draw(){
 
   // build number, bottom-left of the case
   ctx.fillStyle='rgba(255,255,255,.75)'; ctx.font='700 20px system-ui,sans-serif'; ctx.textAlign='left';
-  ctx.fillText(VERSION, TANK.x+6, BOT+23);
+  if (DEBUG) ctx.fillText(VERSION, TANK.x+6, BOT+23);
 
   // spirit level (tilt indicator) in bottom strip
   const lx=W/2, ly=BOT+23;
@@ -1051,7 +1083,7 @@ function draw(){
   ctx.fillStyle='#d8ff7a'; rr(lx-106,ly-9,212,18,9); ctx.fill();
   ctx.fillStyle='rgba(255,255,255,.9)';
   ctx.beginPath(); ctx.ellipse(lx - Math.max(-1, Math.min(1, tilt/1.2))*88, ly, 16, 7, 0, 0, Math.PI*2); ctx.fill();
-  if (!haveMotion && tiltOn){
+  if (DEBUG && !haveMotion && tiltOn){
     ctx.fillStyle='rgba(255,255,255,.8)'; ctx.font='700 18px system-ui,sans-serif'; ctx.textAlign='left';
     ctx.fillText('no tilt sensor', lx+124, ly);
   }
@@ -1099,6 +1131,7 @@ function startLevel(i){
   pointers.clear(); jets.forEach(j=>j.held=false);
   state='play'; acc=0; document.body.classList.add('playing');
   show('title',false); show('win',false); show('menu',false); show('menuBtn',true);
+  armBack();
 }
 function openMenu(){
   if (state!=='play') return;
@@ -1108,6 +1141,7 @@ function closeMenu(){ document.body.classList.add('playing'); state='play'; last
 function refreshMenu(){
   $('tiltBtn').textContent = 'Tilt: ' + (tiltOn?'On':'Off');
   $('soundBtn').textContent = 'Sound: ' + (soundOn?'On':'Off');
+  $('buzzBtn').textContent = 'Vibrate: ' + (buzzOn?'On':'Off');
   updateSensorInfo();
 }
 function updateSensorInfo(){
@@ -1115,7 +1149,9 @@ function updateSensorInfo(){
   const deg = Math.round(rawAngle*180/Math.PI);
   let msg = haveMotion ? `Tilt sensor active (${sensorSrc}, ${deg}°). Hold the phone how you like and tap “Set level tilt here”.`
     : 'No tilt data yet.' + (inFrame ? ' This page is inside an embedded viewer, which blocks motion sensors. Open it in the app build or as a standalone page.' : !window.isSecureContext ? ' The page is not on https, so Chrome blocks motion sensors.' : ' Try moving the phone a little.');
-  $('tiltInfo').textContent = msg + `  [motion ${motionN} · orient ${orientN} · native ${nativeN}]`;
+  if (!DEBUG) msg = haveMotion ? 'Hold the phone how you like, then tap “Set level tilt here”.'
+    : tiltOn ? 'Waiting for the tilt sensor: move the phone a little. On a computer, use ← → instead.' : 'Tilt is off.';
+  $('tiltInfo').textContent = msg + (DEBUG ? `  [motion ${motionN} · orient ${orientN} · native ${nativeN}]` : '');
 }
 setInterval(()=>{ if (state==='paused') updateSensorInfo(); }, 300);
 function winLevel(){
@@ -1130,10 +1166,10 @@ function winLevel(){
   const lastLvl = lvlIdx === LEVELS.length-1;
   $('winTitle').textContent = lastLvl ? 'You beat them all!' : 'Level clear!';
   $('nextBtn').textContent = lastLvl ? 'Play again' : 'Next';
-  [0,1,2].forEach(i=>plink(880*Math.pow(1.26,i), i*0.13, 0.22));
+  winJingle(st);
   show('win',true);
 }
-function toTitle(){ document.body.classList.remove('playing'); state='title'; buildLevels(); show('menu',false); show('win',false); show('menuBtn',false); show('title',true); }
+function toTitle(){ if (backArmed){ backArmed = false; try{ history.back(); }catch(e){} } document.body.classList.remove('playing'); state='title'; buildLevels(); show('menu',false); show('win',false); show('menuBtn',false); show('title',true); }
 
 $('playBtn').onclick = ()=>startLevel(Math.min(save.unlocked-1, LEVELS.length-1));
 $('menuBtn').onclick = openMenu;
@@ -1148,9 +1184,26 @@ $('tiltBtn').onclick = ()=>{ tiltOn=!tiltOn; saveOpts(); refreshMenu(); };
 $('flipBtn').onclick = ()=>{ tiltFlip=!tiltFlip; saveOpts(); $('flipBtn').textContent = tiltFlip?'Flip tilt ✓':'Flip tilt'; };
 $('soundBtn').onclick = ()=>{ soundOn=!soundOn; if (master) master.gain.value = soundOn?0.8:0; saveOpts(); refreshMenu(); };
 $('flipBtn').textContent = tiltFlip?'Flip tilt ✓':'Flip tilt';
+$('buzzBtn').onclick = ()=>{ buzzOn=!buzzOn; saveOpts(); refreshMenu(); buzz(25); };
+if (!('vibrate' in navigator)) $('buzzBtn').classList.add('hidden');
+document.addEventListener('pointerdown', e=>{ if (e.target.closest && e.target.closest('button')){ ensureAudio(); click(); } }, true);
 document.addEventListener('visibilitychange', ()=>{ if (document.hidden && state==='play') openMenu(); });
+// Back: in a level it pauses; from the pause or win screen it goes to the level list; on the
+// level list it lets the app close. In the browser and in a WebView this comes through history
+// (one entry is kept while away from the level list); an app wrapper can also call
+// window.ringSplashBack(), which returns false when the game has nothing left to close.
+let backArmed = false;
+function armBack(){ if (!backArmed){ try{ history.pushState({rs:1}, ''); backArmed = true; }catch(e){} } }
+function handleBack(){
+  if (state==='play'){ openMenu(); return true; }
+  if (state==='paused' || state==='win'){ toTitle(); return true; }
+  return false;
+}
+addEventListener('popstate', ()=>{ backArmed = false; if (handleBack() && state!=='title') armBack(); });
+window.ringSplashBack = ()=>{ const h = handleBack(); if (h && state==='title' && backArmed){ backArmed = false; try{ history.back(); }catch(e){} } return h; };
 
 loadLevel(0); buildLevels(); $('ver').textContent = VERSION;
+if (!matchMedia('(pointer:fine)').matches) $('keysHint').classList.add('hidden');
 requestAnimationFrame(frame);
 
 // test hook

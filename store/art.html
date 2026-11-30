@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>body{margin:0;background:#333} canvas{display:block;margin:0 0 10px}</style></head>
+<body>
+<canvas id="icon" width="512" height="512"></canvas>
+<canvas id="fg" width="432" height="432"></canvas>
+<canvas id="bg" width="432" height="432"></canvas>
+<canvas id="feature" width="1024" height="500"></canvas>
+<script>
+// Store art for Ring Splash, drawn in the game's own style (rings, peg, scallop, sand).
+const TAU = Math.PI*2;
+function shade(hex, f){ const n=parseInt(hex.slice(1),16); const c=[n>>16,(n>>8)&255,n&255].map(v=>Math.max(0,Math.min(255,Math.round(v*f)))); return '#'+c.map(v=>v.toString(16).padStart(2,'0')).join(''); }
+function water(ctx, w, h, cols){
+  const g = ctx.createLinearGradient(0,0,0,h); g.addColorStop(0,cols[0]); g.addColorStop(.55,cols[1]); g.addColorStop(1,cols[2]);
+  ctx.fillStyle = g; ctx.fillRect(0,0,w,h);
+  ctx.save(); ctx.globalAlpha = .12; ctx.fillStyle = '#fff';
+  for (let k=0;k<5;k++){ const x = w*(0.1+k*0.22); ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x+w*0.08,0); ctx.lineTo(x+w*0.02+h*0.25,h); ctx.lineTo(x-w*0.04+h*0.25,h); ctx.fill(); }
+  ctx.restore();
+}
+function sand(ctx, pts, w, h){
+  const g = ctx.createLinearGradient(0, Math.min(...pts.map(p=>p[1])), 0, h); g.addColorStop(0,'#ffe6ad'); g.addColorStop(1,'#efbd76');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(0,h); ctx.lineTo(pts[0][0],pts[0][1]);
+  for (let i=1;i<pts.length;i++){ const [x0,y0]=pts[i-1],[x1,y1]=pts[i]; ctx.bezierCurveTo((x0+x1)/2,y0,(x0+x1)/2,y1,x1,y1); }
+  ctx.lineTo(w,h); ctx.fill();
+  ctx.strokeStyle = '#d9a15a'; ctx.lineWidth = Math.max(3, w/170); ctx.beginPath(); ctx.moveTo(pts[0][0],pts[0][1]);
+  for (let i=1;i<pts.length;i++){ const [x0,y0]=pts[i-1],[x1,y1]=pts[i]; ctx.bezierCurveTo((x0+x1)/2,y0,(x0+x1)/2,y1,x1,y1); } ctx.stroke();
+}
+function annulus(ctx, R, ry, hole){
+  ctx.beginPath(); ctx.ellipse(0,0,R,ry,0,0,TAU); ctx.ellipse(0,0,R*hole,ry*hole,0,0,TAU,true); ctx.fill('evenodd');
+}
+// a ring like the game's: col, R radius, tilt fs (0 = edge-on, 1 = face-on), rotation
+function ring(ctx, x, y, R, fs, rot, col, part){
+  const ry = R*(0.3+0.7*fs), band = R*0.15*(1-fs) + R*0.045;
+  ctx.save(); ctx.translate(x,y); ctx.rotate(rot);
+  if (part){ ctx.beginPath(); if (part<0) ctx.rect(-R*1.3,-R*1.6,R*2.6,R*1.6); else ctx.rect(-R*1.3,0,R*2.6,R*1.7); ctx.clip(); }
+  ctx.fillStyle = shade(col,.62); ctx.translate(0,band); annulus(ctx,R,ry,0.6); ctx.translate(0,-band);
+  ctx.fillStyle = col; annulus(ctx,R,ry,0.6);
+  ctx.strokeStyle='rgba(255,255,255,.65)'; ctx.lineWidth=R*0.08; ctx.lineCap='round';
+  ctx.beginPath(); ctx.ellipse(0,0,R*0.82,Math.max(2,ry*0.83),0,Math.PI*1.08,Math.PI*1.62); ctx.stroke();
+  ctx.restore();
+}
+function peg(ctx, x, top, bottom, w){
+  const g = ctx.createLinearGradient(x-w,0,x+w,0); g.addColorStop(0,'#cfd8e6'); g.addColorStop(.45,'#fff'); g.addColorStop(1,'#9aa7bb');
+  ctx.fillStyle = g; ctx.fillRect(x-w, top, w*2, bottom-top); ctx.beginPath(); ctx.arc(x, top, w, Math.PI, 0); ctx.fill();
+}
+function scallop(ctx, cx, cy, s, base){
+  const g = ctx.createRadialGradient(cx-s*.25,cy-s*.35,s*.1,cx,cy,s); g.addColorStop(0,'#fff'); g.addColorStop(.35,base); g.addColorStop(1,shade(base,.55));
+  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(cx-s*.25, cy+s*.65);
+  for (let k=0;k<=7;k++){ const a=Math.PI*(1.05+0.9*k/7), r=s*(1+(k%2?0:.075)); ctx.lineTo(cx+Math.cos(a)*r, cy+s*.35+Math.sin(a)*r*.95); }
+  ctx.lineTo(cx+s*.25, cy+s*.65); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = shade(base,.6); ctx.lineWidth = s*0.06;
+  for (let k=1;k<7;k++){ const a=Math.PI*(1.05+0.9*k/7); ctx.beginPath(); ctx.moveTo(cx,cy+s*.55); ctx.lineTo(cx+Math.cos(a)*s*.9, cy+s*.35+Math.sin(a)*s*.85); ctx.stroke(); }
+}
+function bubbles(ctx, list){
+  ctx.strokeStyle='rgba(255,255,255,.75)'; ctx.fillStyle='rgba(255,255,255,.18)';
+  for (const [x,y,r] of list){ ctx.lineWidth=Math.max(1.5,r*0.18); ctx.beginPath(); ctx.arc(x,y,r,0,TAU); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='rgba(255,255,255,.8)'; ctx.beginPath(); ctx.arc(x-r*.35,y-r*.35,r*.22,0,TAU); ctx.fill(); ctx.fillStyle='rgba(255,255,255,.18)'; }
+}
+
+// The scene inside the icon, in a 432x432 frame (adaptive-icon foreground size); safe zone is the middle 288.
+function iconScene(ctx, withBg){
+  const S = 432;
+  if (withBg){ water(ctx, S, S, ['#8ef0ff','#2bb3e6','#1569b8']); sand(ctx, [[0,360],[216,318],[432,360]], S, S); }
+  const px = 216, top = 118, base = 302;
+  peg(ctx, px, top, base, 9);
+  scallop(ctx, px, base-6, 40, '#ffd23f');
+  // two rings threaded on the peg: back half, peg, front half
+  const onPeg = [[px, 262, '#ff4f7b'], [px, 228, '#ffcf3a']];
+  // (peg already drawn) draw back halves first then the peg again over them, then front halves
+  for (const [x,y,c] of onPeg) ring(ctx, x, y, 62, 0.08, 0, c, -1);
+  peg(ctx, px, top, base, 9);
+  for (const [x,y,c] of onPeg) ring(ctx, x, y, 62, 0.08, 0, c, 1);
+  // a ring in flight, tumbling toward the peg
+  ring(ctx, 300, 138, 50, 0.45, -0.5, '#3bceac');
+  bubbles(ctx, [[120,200,13],[138,160,8],[112,132,6],[150,232,6]]);
+}
+// Play listing icon: 512x512, full bleed (Google rounds the corners itself)
+(()=>{ const c=document.getElementById('icon'), x=c.getContext('2d'); x.scale(512/432,512/432); iconScene(x, true); })();
+// Adaptive icon layers for the APK: foreground (transparent) and background
+(()=>{ const x=document.getElementById('fg').getContext('2d'); iconScene(x, false); })();
+(()=>{ const x=document.getElementById('bg').getContext('2d'); water(x,432,432,['#8ef0ff','#2bb3e6','#1569b8']); sand(x, [[0,360],[216,318],[432,360]], 432, 432); })();
+
+// Feature graphic 1024x500
+(()=>{
+  const c=document.getElementById('feature'), x=c.getContext('2d'), W=1024, H=500;
+  water(x, W, H, ['#a4f6f2','#22b8c8','#0f6f9e']);
+  // soft reef ridges
+  x.fillStyle='#0a5373'; x.globalAlpha=.18; x.beginPath(); x.moveTo(0,H);
+  [[0,330],[150,280],[320,320],[520,270],[700,310],[880,260],[1024,300]].forEach(([a,b],i)=>i?x.lineTo(a,b):x.lineTo(a,b)); x.lineTo(W,H); x.fill(); x.globalAlpha=1;
+  // seaweed
+  const weed = (bx, h, col)=>{ x.strokeStyle=col; x.lineCap='round'; for (let k=1;k<=8;k++){ const f=k/8, f0=(k-1)/8; x.lineWidth=14*(1-f*0.7);
+    x.beginPath(); x.moveTo(bx+Math.sin(f0*3)*10*f0, 440-h*f0); x.lineTo(bx+Math.sin(f*3)*10*f, 440-h*f); x.stroke(); } };
+  weed(70,150,'#2fa86a'); weed(95,110,'#3fbf6f'); weed(950,170,'#2fa86a'); weed(925,120,'#7bd65a');
+  sand(x, [[0,430],[260,400],[512,440],[780,395],[1024,430]], W, H);
+  // pegs with rings on the right
+  const pegs = [[760, 190, 400, '#ff4f7b'], [900, 230, 410, '#4d8dff']];
+  for (const [px,top,base,col] of pegs){ peg(x,px,top,base,8); scallop(x,px,base-8,34,col); }
+  ring(x, 760, 330, 52, 0.08, 0, '#ff4f7b', -1); ring(x, 760, 300, 52, 0.08, 0, '#ffcf3a', -1);
+  ring(x, 900, 350, 52, 0.08, 0, '#4d8dff', -1);
+  for (const [px,top,base] of pegs) peg(x,px,top,base,8);
+  ring(x, 760, 330, 52, 0.08, 0, '#ff4f7b', 1); ring(x, 760, 300, 52, 0.08, 0, '#ffcf3a', 1);
+  ring(x, 900, 350, 52, 0.08, 0, '#4d8dff', 1);
+  // flying rings
+  ring(x, 640, 140, 44, 0.5, -0.6, '#3bceac'); ring(x, 850, 95, 38, 0.3, 0.5, '#b66dff'); ring(x, 590, 290, 40, 0.15, 0.3, '#ff9b3d');
+  bubbles(x, [[600,230,10],[615,190,7],[590,160,5],[700,260,8],[690,220,5]]);
+  // title
+  x.textAlign='left'; x.textBaseline='alphabetic';
+  x.font='900 112px "Nunito","Baloo 2","Arial Rounded MT Bold",system-ui,sans-serif';
+  const tx=60, ty=200;
+  x.lineJoin='round'; x.lineWidth=18; x.strokeStyle='#ffffff'; x.strokeText('Ring', tx, ty); x.strokeText('Splash', tx, ty+112);
+  x.fillStyle='#ffd23f'; x.fillText('Ring', tx, ty+7); x.fillText('Splash', tx, ty+119);
+  x.fillStyle='#d93a4b'; x.fillText('Ring', tx, ty); x.fillText('Splash', tx, ty+112);
+  x.font='700 30px system-ui,sans-serif'; x.fillStyle='#ffffff'; x.globalAlpha=.95;
+  x.fillText('Pump, tilt, hook every ring!', tx+4, ty+170);
+  x.globalAlpha=1;
+})();
+</script></body></html>
