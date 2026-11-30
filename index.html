@@ -25,6 +25,7 @@
   button:active{transform:translateY(3px);box-shadow:0 1px 0 #1f5ad1}
   button.big{font-size:24px;padding:12px 40px;background:#ff3b5c;box-shadow:0 5px 0 #b8283a}
   button:disabled{background:#c9b7b0;box-shadow:0 4px 0 #a39089;color:#f3ece8}
+  #donateTiers button{min-width:120px}
   #levels{display:flex;flex-wrap:wrap;justify-content:center;margin:6px 0 8px}
   #levels button{width:74px;padding:8px 0;font-size:20px;line-height:1.1}
   #levels small{display:block;font-size:12px;color:#ffd23f;letter-spacing:1px;min-height:14px}
@@ -53,6 +54,7 @@
        <b>Tilt</b> the phone to steer the rings. Hook every ring on a peg!</p>
     <div id="levels"></div>
     <button id="playBtn" class="big">Play</button>
+    <button id="donateBtn" class="hidden">Support Ring Splash ♥</button>
     <p class="hint"><span id="ver"></span><span id="keysHint"> · Keyboard: A / L pump · hold ← → to turn the tank · Esc menu</span></p>
   </div>
 </div>
@@ -83,11 +85,21 @@
   </div>
 </div>
 
+<div id="donate" class="ov hidden">
+  <div class="panel">
+    <h2>Support Ring Splash</h2>
+    <p>Ring Splash is free, with no ads. If you enjoy it, a small donation helps make more games like it.</p>
+    <div id="donateTiers"></div>
+    <p class="hint" id="donateMsg"></p>
+    <button id="donateClose">Back</button>
+  </div>
+</div>
+
 <div id="rotate"><div class="ph"></div>Turn your phone sideways</div>
 
 <script>
 "use strict";
-const VERSION = "v0.13";   // bump on every push so testers can see which build they have
+const VERSION = "v0.14";   // bump on every push so testers can see which build they have
 const DEBUG = typeof location !== "undefined" && /[?&]debug\b/.test(location.search);   // ?debug: sensor readout and build number in play
 // ---------- World constants ----------
 const W = 1600, H = 900;
@@ -349,10 +361,11 @@ function findPrimary(){
   return naturalPortrait ? 90 : 0;
 }
 let PRIMARY = findPrimary();
-let motionN = 0, orientN = 0, nativeN = 0, lastMotionT = 0, sensorSrc = 'none';
+let motionN = 0, orientN = 0, nativeN = 0, lastMotionT = 0, lastNativeT = -1e9, sensorSrc = 'none';
 function onMotion(e){
   const a = e.accelerationIncludingGravity;
   if (!a || a.x==null) return;
+  if (performance.now() - lastNativeT < 300) return;
   motionN++; lastMotionT = performance.now(); sensorSrc = 'motion';
   feedGravity(a.x, a.y);
 }
@@ -367,7 +380,7 @@ function onOrient(e){
 }
 // Native bridge: an Android app can call window.ringSplashGravity(x, y)
 // with SensorManager accelerometer values (device coords, m/s²).
-window.ringSplashGravity = (x, y)=>{ nativeN++; lastMotionT = performance.now(); sensorSrc = 'native'; feedGravity(x, y); };
+window.ringSplashGravity = (x, y)=>{ nativeN++; lastMotionT = lastNativeT = performance.now(); sensorSrc = 'native'; feedGravity(x, y); };
 function feedGravity(ax, ay){
   const a = { x: ax, y: ay };
   const th = PRIMARY*Math.PI/180;
@@ -1184,6 +1197,36 @@ $('tiltBtn').onclick = ()=>{ tiltOn=!tiltOn; saveOpts(); refreshMenu(); };
 $('flipBtn').onclick = ()=>{ tiltFlip=!tiltFlip; saveOpts(); $('flipBtn').textContent = tiltFlip?'Flip tilt ✓':'Flip tilt'; };
 $('soundBtn').onclick = ()=>{ soundOn=!soundOn; if (master) master.gain.value = soundOn?0.8:0; saveOpts(); refreshMenu(); };
 $('flipBtn').textContent = tiltFlip?'Flip tilt ✓':'Flip tilt';
+
+// ---------- Donations (Android app only) ----------
+// The app adds a RingSplashNative object with products() and donate(id), and calls back
+// window.ringSplashProducts(json) when prices are known and window.ringSplashDonation(status).
+const DONATE_NAMES = { donation_small: 'Small splash', donation_medium: 'Big splash', donation_large: 'Tidal wave' };
+let donateProducts = [];
+function renderDonate(){
+  const box = $('donateTiers'); box.innerHTML = '';
+  if (!donateProducts.length){ $('donateMsg').textContent = 'Loading prices from Google Play…'; return; }
+  for (const p of donateProducts){
+    const b = document.createElement('button');
+    b.innerHTML = `${DONATE_NAMES[p.id] || p.id}<br><small>${p.price}</small>`;
+    b.onclick = ()=>{ $('donateMsg').textContent = 'Opening Google Play…'; try { window.RingSplashNative.donate(p.id); } catch(e){} };
+    box.appendChild(b);
+  }
+  if ($('donateMsg').textContent.startsWith('Loading')) $('donateMsg').textContent = '';
+}
+window.ringSplashProducts = json=>{ try { donateProducts = JSON.parse(json); } catch(e){ donateProducts = []; } renderDonate(); };
+window.ringSplashDonation = status=>{
+  $('donateMsg').textContent = ({ thanks: 'Thank you so much! ♥', pending: 'Thanks! Your payment is pending; Google Play will finish it.',
+    cancelled: '', unavailable: 'Google Play is not available right now.', error: 'Something went wrong. You were not charged.' })[status] ?? '';
+  if (status === 'thanks'){ winJingle(3); }
+};
+if (window.RingSplashNative){
+  $('donateBtn').classList.remove('hidden');
+  $('donateBtn').onclick = ()=>{ $('donateMsg').textContent = ''; try { window.ringSplashProducts(window.RingSplashNative.products()); } catch(e){} renderDonate(); show('title',false); show('donate',true); };
+  $('donateClose').onclick = ()=>{ show('donate',false); show('title',true); };
+}
+// the app pauses the game when it goes to the background
+window.ringSplashPause = ()=>{ if (state==='play') openMenu(); };
 $('buzzBtn').onclick = ()=>{ buzzOn=!buzzOn; saveOpts(); refreshMenu(); buzz(25); };
 if (!('vibrate' in navigator)) $('buzzBtn').classList.add('hidden');
 document.addEventListener('pointerdown', e=>{ if (e.target.closest && e.target.closest('button')){ ensureAudio(); click(); } }, true);
@@ -1197,6 +1240,7 @@ function armBack(){ if (!backArmed){ try{ history.pushState({rs:1}, ''); backArm
 function handleBack(){
   if (state==='play'){ openMenu(); return true; }
   if (state==='paused' || state==='win'){ toTitle(); return true; }
+  if (!$('donate').classList.contains('hidden')){ show('donate',false); show('title',true); return true; }
   return false;
 }
 addEventListener('popstate', ()=>{ backArmed = false; if (handleBack() && state!=='title') armBack(); });
