@@ -86,7 +86,7 @@
 
 <script>
 "use strict";
-const VERSION = "v0.11";   // bump on every push so testers can see which build they have
+const VERSION = "v0.12";   // bump on every push so testers can see which build they have
 // ---------- World constants ----------
 const W = 1600, H = 900;
 const TANK = { x: 170, y: 84, w: 1260, h: 770 };
@@ -112,8 +112,63 @@ const FLOORS = {
   lopsided: [[0,50],[32,100],[80,68],[128,100],[160,94]],
 };
 let FLOOR = [], FLOOR_PEAKS = [], NOZY = [BOT, BOT], VALLEY_X = [0, 0];
+// Seafloor: every corner of the sketch is rounded off with a circular arc (radius up to
+// FILLET px, smaller where the neighbouring faces are short), sampled every ~7 degrees.
+// The long faces keep their slopes, so rings rest and slide as before; only the
+// corners change. This rounded line is both what you see and what the rings touch.
+const FILLET = 64, DIP_FILLET = 12;
+// Rounding a peak would lower it, so each peak is first raised by exactly the amount its
+// rounding takes off: the rounded top then reaches the sketch's height and the faces keep
+// their slopes. (Repeated a few times because raising it sharpens it a little.)
+function cornerFit(A, V, B){
+  const la = Math.hypot(A[0]-V[0], A[1]-V[1]), lb = Math.hypot(B[0]-V[0], B[1]-V[1]);
+  const u1 = [(A[0]-V[0])/la, (A[1]-V[1])/la], u2 = [(B[0]-V[0])/lb, (B[1]-V[1])/lb];
+  const th = Math.acos(Math.max(-1, Math.min(1, u1[0]*u2[0] + u1[1]*u2[1])));
+  const ridge = V[1] < A[1] + (B[1]-A[1])*(V[0]-A[0])/(B[0]-A[0]);
+  const tn = Math.tan(th/2), d = Math.min((ridge ? FILLET : DIP_FILLET)/tn, 0.45*Math.min(la, lb)), r = d*tn;
+  const bl = Math.hypot(u1[0]+u2[0], u1[1]+u2[1]);
+  return { la, lb, u1, u2, th, ridge, d, r, bis: [(u1[0]+u2[0])/bl, (u1[1]+u2[1])/bl], drop: r/Math.sin(th/2) - r };
+}
+function liftPeaks(P){
+  const Q = P.map(v=>v.slice());
+  for (let it=0; it<4; it++) for (let i=1;i<P.length-1;i++){
+    const f = cornerFit(Q[i-1], Q[i], Q[i+1]);
+    if (!f.ridge || f.th > Math.PI - 0.02) continue;
+    Q[i] = [P[i][0] - f.bis[0]*f.drop, P[i][1] - f.bis[1]*f.drop];
+  }
+  return Q;
+}
+function roundCorners(P){
+  P = liftPeaks(P);
+  const out = [P[0]];
+  for (let i=1;i<P.length-1;i++){
+    const V = P[i], A = P[i-1], B = P[i+1];
+    const la = Math.hypot(A[0]-V[0], A[1]-V[1]), lb = Math.hypot(B[0]-V[0], B[1]-V[1]);
+    const u1 = [(A[0]-V[0])/la, (A[1]-V[1])/la], u2 = [(B[0]-V[0])/lb, (B[1]-V[1])/lb];
+    const th = Math.acos(Math.max(-1, Math.min(1, u1[0]*u2[0] + u1[1]*u2[1])));
+    if (th > Math.PI - 0.02){ out.push(V); continue; }
+    // humps and ridges round off generously; dips stay tight, so a ring resting in one
+    // still slides to the same lowest spot (over a nozzle, the jet's strongest point)
+    const ridge = V[1] < A[1] + (B[1]-A[1])*(V[0]-A[0])/(B[0]-A[0]);
+    const tn = Math.tan(th/2);
+    const d = Math.min((ridge ? FILLET : DIP_FILLET)/tn, 0.45*Math.min(la, lb)), r = d*tn;
+    const bl = Math.hypot(u1[0]+u2[0], u1[1]+u2[1]), bis = [(u1[0]+u2[0])/bl, (u1[1]+u2[1])/bl];
+    const cd = r/Math.sin(th/2), C = [V[0]+bis[0]*cd, V[1]+bis[1]*cd];
+    const T1 = [V[0]+u1[0]*d, V[1]+u1[1]*d], T2 = [V[0]+u2[0]*d, V[1]+u2[1]*d];
+    const a1 = Math.atan2(T1[1]-C[1], T1[0]-C[0]);
+    let sw = Math.atan2(T2[1]-C[1], T2[0]-C[0]) - a1;
+    sw = sw - 2*Math.PI*Math.round(sw/(2*Math.PI));
+    const n = Math.max(2, Math.ceil(Math.abs(sw)/0.12));
+    for (let k=0;k<=n;k++){ const a = a1 + sw*k/n; out.push([C[0]+r*Math.cos(a), C[1]+r*Math.sin(a)]); }
+  }
+  out.push(P[P.length-1]);
+  return out;
+}
+let FLOOR_RAW = [], FLOOR_BOX = [];
 function setFloor(name){
-  FLOOR = FLOORS[name].map(([x,y])=>[TANK.x + x/160*TANK.w, BOT - (100-y)*7.6]);
+  FLOOR_RAW = FLOORS[name].map(([x,y])=>[TANK.x + x/160*TANK.w, BOT - (100-y)*7.6]);
+  FLOOR = roundCorners(FLOOR_RAW);
+  FLOOR_BOX = FLOOR.slice(0,-1).map((A,i)=>{ const B = FLOOR[i+1]; return [Math.min(A[0],B[0]), Math.min(A[1],B[1]), Math.max(A[0],B[0]), Math.max(A[1],B[1])]; });
   // vertices that stick up (a ridge or peak) also push on rings
   FLOOR_PEAKS = FLOOR.filter((v,i)=>{
     if (i===0 || i===FLOOR.length-1) return false;
@@ -123,7 +178,7 @@ function setFloor(name){
   NOZY = NOZ.map(x=>floorY(x));
   const mid = TANK.x + TANK.w/2;
   VALLEY_X = [0,1].map(side=>{
-    const vs = FLOOR.filter(v=> side ? v[0] > mid : v[0] < mid);
+    const vs = FLOOR_RAW.filter(v=> side ? v[0] > mid : v[0] < mid);   // start spots from the sketch, as before
     const lo = Math.max(...vs.map(v=>v[1])), at = vs.filter(v=>v[1] >= lo-1);
     return at.reduce((a,v)=>a+v[0],0)/at.length;
   });
@@ -239,6 +294,7 @@ function loadLevel(i){
       vx:0, vy:0, py:0, phi:(Math.random()-.5)*.4, vphi:0, rot:0, w:0, touching:0,
       match:m, col, dark:shade(col,.62), peg:null, seed:Math.random()*100 };
   });
+  scene = buildScene(i);
   t=0; timer=0; pumps=0; settle=0; bubbles=[];
   jets.forEach(j=>{ j.s=0; j.p=1; });
 }
@@ -438,8 +494,10 @@ function ringVsStatic(r, S){
     addContact(r, null, TANK.x, ey, 1, 0, S.h - (ex - TANK.x), mu);
     addContact(r, null, TANK.x+TANK.w, ey, -1, 0, S.h - (TANK.x+TANK.w - ex), mu);
     addContact(r, null, ex, TANK.y, 0, 1, S.h - (ey - TANK.y), mu);
+    const reach = S.h + 45;   // a segment whose bounding box is farther than this can't make a contact (see below)
     for (let i=0;i<FLOOR.length-1;i++){
-      const A = FLOOR[i], B = FLOOR[i+1];
+      const A = FLOOR[i], B = FLOOR[i+1], bb = FLOOR_BOX[i];
+      if (ex < bb[0]-reach || ex > bb[2]+reach || ey < bb[1]-reach || ey > bb[3]+reach) continue;
       const [qx,qy,u] = closestOnSeg(ex,ey,A[0],A[1],B[0],B[1]);
       const L = Math.hypot(B[0]-A[0], B[1]-A[1]), lnx = (B[1]-A[1])/L, lny = -(B[0]-A[0])/L;
       let nx = ex-qx, ny = ey-qy, dist;
@@ -746,8 +804,154 @@ function drawPedestal(p){
   const g = ctx.createRadialGradient(cx-10,cy-14,4,cx,cy,40);
   const base = p.color!=null ? PEGCOL[p.color] : '#ffd23f';
   g.addColorStop(0,'#ffffff'); g.addColorStop(.35, base); g.addColorStop(1, shade(base,.55));
-  ctx.fillStyle = g;
-  ctx.beginPath(); ctx.ellipse(cx, cy, 36, 30, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = g;   // a scallop shell mounted on the back wall
+  ctx.beginPath(); ctx.moveTo(cx-10, cy+26);
+  for (let k=0;k<=7;k++){ const a = Math.PI*(1.05 + 0.9*k/7), r = 40 + (k%2?0:3); ctx.lineTo(cx + Math.cos(a)*r, cy+14 + Math.sin(a)*r*0.95); }
+  ctx.lineTo(cx+10, cy+26); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = shade(base,.6); ctx.lineWidth = 2.5;
+  for (let k=1;k<7;k++){ const a = Math.PI*(1.05 + 0.9*k/7); ctx.beginPath(); ctx.moveTo(cx, cy+22); ctx.lineTo(cx + Math.cos(a)*36, cy+14 + Math.sin(a)*34); ctx.stroke(); }
+  ctx.fillStyle = shade(base,.7); rr(cx-13, cy+20, 26, 10, 4); ctx.fill();
+}
+
+// ---------- Scenery ----------
+// Generated from the level number by a few rules, never hand-placed, and purely visual:
+// nothing here is read by the physics. It uses its own random stream so it never
+// changes the game's Math.random sequence (the ring start jitter).
+const PALETTES = [
+  { water:['#8ef0ff','#2bb3e6','#1569b8'], sand:['#ffe6ad','#efbd76'], edge:'#d9a15a', reef:'#0e4d8c' },   // lagoon
+  { water:['#b6f7d6','#3cbfa0','#14707a'], sand:['#f3dfb0','#d6b37a'], edge:'#bf975a', reef:'#0b4f52' },   // kelp forest
+  { water:['#7cc8ff','#2f7fd6','#1b3c95'], sand:['#ebdfc4','#c8b28c'], edge:'#a88f66', reef:'#142c72' },   // deep blue
+  { water:['#c6dcff','#7393ea','#4b3fa6'], sand:['#ffe2c8','#e8b08c'], edge:'#cf8c63', reef:'#2f2676' },   // dusk
+  { water:['#a4f6f2','#22b8c8','#0f6f9e'], sand:['#fff0c9','#efcb88'], edge:'#d9a95e', reef:'#0a5373' },   // coral reef
+];
+const CASES = [['#f2566a','#b8283a'], ['#55aaff','#1f5fc4'], ['#ffa24a','#d4641c'], ['#ff8fc4','#d24d8c']];
+const PLANTCOL = ['#3fbf6f','#2fa86a','#7bd65a','#1f9e8a'], CORALCOL = ['#ff7aa8','#ff9b5c','#c78bff','#ff6f7d','#ffcf5c'];
+const FISHCOL = ['#ffb347','#ff6f91','#ffe066','#7ad7ff','#b39dff','#ff8c5a'];
+let scene = null;
+function sceneRng(seed){ let a = seed>>>0; return ()=>{ a=(a+0x6D2B79F5)>>>0; let q=Math.imul(a^a>>>15,1|a); q=q+Math.imul(q^q>>>7,61|q)^q; return ((q^q>>>14)>>>0)/4294967296; }; }
+function buildScene(i){
+  const rnd = sceneRng(1013*(i+1) + 77), pick = a=>a[Math.floor(rnd()*a.length)], rr_ = (a,b)=>a+rnd()*(b-a);
+  const s = { pal: PALETTES[i % PALETTES.length], cas: CASES[Math.floor(i/5) % CASES.length], reefs:[], plants:[], fish:[], jelly:[], buried:[], pebbles:[] };
+  for (let L=0; L<2; L++){   // two silhouette ridges far behind
+    const pts = []; for (let k=0;k<=8;k++) pts.push(BOT - rr_(L?60:120, L?180:300));
+    s.reefs.push(pts);
+  }
+  const clearOf = (x, gap)=> x > TANK.x+30 && x < TANK.x+TANK.w-30 && NOZ.every(n=>Math.abs(x-n) > gap);
+  const nPlants = 5 + Math.floor(rnd()*4);
+  for (let k=0, tries=0; k<nPlants && tries<60; tries++){
+    const x = rr_(TANK.x, TANK.x+TANK.w);
+    if (!clearOf(x, 95) || s.plants.some(p=>Math.abs(p.x-x) < 70)) continue;
+    const kind = pick(['kelp','kelp','grass','coral','coral','fan','anemone']);
+    const p = { x, kind, h: rr_(70, kind==='kelp'?190:130), ph: rnd()*6, col: kind==='kelp'||kind==='grass' ? pick(PLANTCOL) : pick(CORALCOL), segs: [] };
+    if (kind==='coral'){   // a little branching tree, grown once
+      const grow = (x0,y0,a,len,w,d)=>{ const x1=x0+Math.cos(a)*len, y1=y0+Math.sin(a)*len; p.segs.push([x0,y0,x1,y1,w]);
+        if (d<3){ grow(x1,y1,a-rr_(.3,.6),len*.72,w*.72,d+1); if (rnd()<.8) grow(x1,y1,a+rr_(.3,.6),len*.72,w*.72,d+1); } };
+      grow(0,0,-Math.PI/2+rr_(-.2,.2), p.h*.42, 13, 0);
+    }
+    s.plants.push(p); k++;
+  }
+  const nFish = 2 + Math.floor(rnd()*3);
+  for (let k=0;k<nFish;k++) s.fish.push({ x0: rnd()*TANK.w, y: rr_(TANK.y+70, TANK.y+430), v: rr_(14,34)*(rnd()<.5?-1:1), sz: rr_(13,24), col: pick(FISHCOL), ph: rnd()*6 });
+  if (rnd() < .45) s.jelly.push({ x0: rr_(TANK.x+150, TANK.x+TANK.w-150), y0: rr_(TANK.y+110, TANK.y+330), sz: rr_(20,30), col: pick(['#ffc2e6','#d7c2ff','#c2f0ff']), ph: rnd()*6 });
+  for (let k=0;k<50;k++){   // pebbles and shells sit inside the sand, below its surface
+    const x = rr_(TANK.x+20, TANK.x+TANK.w-20), top = floorY(x), depth = BOT + 10 - top;
+    if (depth < 34) continue;
+    const y = top + rr_(16, Math.min(depth-8, 140));
+    if (rnd() < .12) s.buried.push({ x, y, kind: pick(['star','shell']), sz: rr_(10,16), rot: rnd()*6, col: pick(['#ff9e7a','#ffb3c7','#ffd28a','#f7f1e3']) });
+    else s.pebbles.push({ x, y, rx: rr_(3,8), ry: rr_(2,5), c: rnd() });
+  }
+  return s;
+}
+function smoothFill(pts, x0, x1, yBottom){
+  const n = pts.length-1, dx = (x1-x0)/n;
+  ctx.beginPath(); ctx.moveTo(x0, yBottom); ctx.lineTo(x0, pts[0]);
+  for (let k=0;k<n;k++){ const xa = x0+k*dx, xb = xa+dx; ctx.bezierCurveTo(xa+dx/2, pts[k], xb-dx/2, pts[k+1], xb, pts[k+1]); }
+  ctx.lineTo(x1, yBottom); ctx.closePath(); ctx.fill();
+}
+function drawPlant(p){
+  const gy = floorY(p.x) + 8, sway = Math.sin(t*1.1 + p.ph);
+  ctx.save(); ctx.translate(p.x, gy); ctx.lineCap='round'; ctx.lineJoin='round';
+  if (p.kind==='kelp' || p.kind==='grass'){
+    const blades = p.kind==='kelp' ? 2 : 4;
+    for (let b=0;b<blades;b++){
+      const off = (b-(blades-1)/2)*(p.kind==='kelp'?14:9), h = p.h*(p.kind==='kelp'? (b?0.75:1) : 0.45+0.12*b);
+      ctx.strokeStyle = b%2 ? shade(p.col,.8) : p.col;
+      const n = 6; let px = off, py = 0;
+      for (let k=1;k<=n;k++){
+        const f = k/n, x = off + Math.sin(f*3 + p.ph + b)*8*f + sway*14*f*f, y = -h*f;
+        ctx.lineWidth = (p.kind==='kelp'?13:6)*(1-f*0.7);
+        ctx.beginPath(); ctx.moveTo(px,py); ctx.lineTo(x,y); ctx.stroke(); px=x; py=y;
+      }
+    }
+  } else if (p.kind==='coral'){
+    ctx.strokeStyle = p.col;
+    for (const [x0,y0,x1,y1,w] of p.segs){ const k0 = -y0/p.h, k1 = -y1/p.h;
+      ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x0+sway*3*k0, y0); ctx.lineTo(x1+sway*3*k1, y1); ctx.stroke(); }
+    ctx.fillStyle = shade(p.col,1.15);
+    for (const [, , x1, y1, w] of p.segs) if (w < 8){ ctx.beginPath(); ctx.arc(x1+sway*3*(-y1/p.h), y1, w*0.75, 0, Math.PI*2); ctx.fill(); }
+  } else if (p.kind==='fan'){
+    const r = p.h*0.55;
+    ctx.fillStyle = p.col; ctx.globalAlpha *= 0.55;
+    ctx.beginPath(); ctx.ellipse(sway*3, -r*0.75, r, r*0.75, 0, Math.PI, 0); ctx.lineTo(4,0); ctx.lineTo(-4,0); ctx.fill();
+    ctx.globalAlpha /= 0.55; ctx.strokeStyle = shade(p.col,.75); ctx.lineWidth = 3;
+    for (let k=0;k<=6;k++){ const a = Math.PI + Math.PI*k/6; ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(sway*3 + Math.cos(a)*r, -r*0.75 + Math.sin(a)*r*0.75); ctx.stroke(); }
+  } else {   // anemone
+    for (let k=0;k<9;k++){
+      const a = -Math.PI*0.85 + Math.PI*0.7*k/8, len = p.h*0.42*(0.8+0.25*Math.sin(k*2.1)), w = Math.sin(t*2 + k + p.ph)*0.12;
+      const ex = Math.cos(a+w)*len, ey = Math.sin(a+w)*len - 10;
+      ctx.strokeStyle = p.col; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(0,-8); ctx.quadraticCurveTo(ex*0.4, ey*0.6-6, ex, ey); ctx.stroke();
+      ctx.fillStyle = shade(p.col,1.2); ctx.beginPath(); ctx.arc(ex, ey, 5, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.fillStyle = shade(p.col,.7); ctx.beginPath(); ctx.ellipse(0,-4,22,12,0,0,Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+function drawFish(f){
+  const span = TANK.w + 160;
+  let x = ((f.x0 + t*f.v) % span + span) % span + TANK.x - 80, y = f.y + Math.sin(t*0.9 + f.ph)*10, d = Math.sign(f.v), s = f.sz;
+  ctx.save(); ctx.translate(x, y); ctx.scale(d, 1);
+  const wag = Math.sin(t*6 + f.ph)*0.25;
+  ctx.fillStyle = shade(f.col,.8);
+  ctx.beginPath(); ctx.moveTo(-s*0.8, 0); ctx.lineTo(-s*1.5, -s*0.55 + wag*s); ctx.lineTo(-s*1.5, s*0.55 + wag*s); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = f.col; ctx.beginPath(); ctx.ellipse(0, 0, s, s*0.62, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.beginPath(); ctx.ellipse(-s*0.1, -s*0.2, s*0.25, s*0.5, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(s*0.48, -s*0.12, s*0.22, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#1b2440'; ctx.beginPath(); ctx.arc(s*0.53, -s*0.12, s*0.12, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+}
+function drawJelly(j){
+  const x = j.x0 + Math.sin(t*0.25 + j.ph)*60, pulse = Math.sin(t*2 + j.ph), y = j.y0 + Math.sin(t*0.5 + j.ph)*40 - pulse*4, s = j.sz;
+  ctx.strokeStyle = j.col; ctx.lineWidth = 3; ctx.lineCap = 'round';
+  for (let k=0;k<4;k++){ const ox = (k-1.5)*s*0.45; ctx.beginPath(); ctx.moveTo(x+ox, y);
+    ctx.quadraticCurveTo(x+ox+Math.sin(t*2+k)*8, y+s*1.1, x+ox+Math.sin(t*1.5+k)*5, y+s*2); ctx.stroke(); }
+  ctx.fillStyle = j.col; ctx.beginPath(); ctx.ellipse(x, y, s*(1+pulse*0.06), s*0.8, 0, Math.PI, 0); ctx.quadraticCurveTo(x, y+s*0.25, x-s, y); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.beginPath(); ctx.ellipse(x-s*0.35, y-s*0.45, s*0.2, s*0.12, -0.5, 0, Math.PI*2); ctx.fill();
+}
+function drawBuried(b){
+  ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.rot); ctx.fillStyle = b.col; ctx.globalAlpha *= 0.85;
+  if (b.kind==='star'){ ctx.beginPath(); for (let k=0;k<10;k++){ const a = k*Math.PI/5, r = k%2 ? b.sz*0.45 : b.sz; ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r); } ctx.closePath(); ctx.fill(); }
+  else { ctx.beginPath(); ctx.moveTo(0, b.sz*0.5); ctx.arc(0, 0, b.sz*0.8, Math.PI*1.1, Math.PI*1.9); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = shade(b.col,.7); ctx.lineWidth = 1.5; for (let k=0;k<5;k++){ const a = Math.PI*(1.15+k*0.175); ctx.beginPath(); ctx.moveTo(0,b.sz*0.5); ctx.lineTo(Math.cos(a)*b.sz*0.75, Math.sin(a)*b.sz*0.75); ctx.stroke(); } }
+  ctx.restore();
+}
+function drawSeafloor(pal){
+  const top = Math.min(...FLOOR.map(v=>v[1]));
+  const sg = ctx.createLinearGradient(0, top, 0, BOT+20);
+  sg.addColorStop(0, pal.sand[0]); sg.addColorStop(1, pal.sand[1]);
+  ctx.fillStyle = sg;
+  ctx.beginPath(); ctx.moveTo(TANK.x, BOT+40); FLOOR.forEach(([x,y])=>ctx.lineTo(x,y)); ctx.lineTo(TANK.x+TANK.w, BOT+40); ctx.fill();
+  // ripples follow the surface a little way down, inside the sand
+  ctx.save(); ctx.clip();
+  ctx.strokeStyle = 'rgba(160,110,50,.16)'; ctx.lineWidth = 3; ctx.lineCap='round';
+  for (const d of [22, 48, 80]){ ctx.beginPath(); FLOOR.forEach(([x,y],k)=>{ const yy = y + d + Math.sin(x*0.035+d)*3; k?ctx.lineTo(x,yy):ctx.moveTo(x,yy); }); ctx.stroke(); }
+  for (const p of scene.pebbles){ ctx.fillStyle = p.c < .5 ? 'rgba(150,110,70,.28)' : 'rgba(255,255,255,.35)'; ctx.beginPath(); ctx.ellipse(p.x,p.y,p.rx,p.ry,0,0,Math.PI*2); ctx.fill(); }
+  scene.buried.forEach(drawBuried);
+  ctx.restore();
+  // the surface line itself: exactly the edge the rings touch
+  ctx.strokeStyle = pal.edge; ctx.lineWidth = 6; ctx.lineJoin = 'round';
+  ctx.beginPath(); FLOOR.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y)); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 2;
+  ctx.beginPath(); FLOOR.forEach(([x,y],i)=>i?ctx.lineTo(x,y+6):ctx.moveTo(x,y+6)); ctx.stroke();
 }
 
 function draw(){
@@ -756,16 +960,18 @@ function draw(){
   if ((((PRIMARY - screenAngle()) % 360) + 360) % 360 !== viewRot) updateView();
   ctx.setTransform(dpr*VM.a, dpr*VM.b, dpr*VM.c, dpr*VM.d, dpr*VM.e, dpr*VM.f);
 
+  if (!scene) scene = buildScene(lvlIdx);
+  const pal = scene.pal;
   // casing
   const cg = ctx.createLinearGradient(0,0,0,H);
-  cg.addColorStop(0,'#f2566a'); cg.addColorStop(1,'#b8283a');
+  cg.addColorStop(0,scene.cas[0]); cg.addColorStop(1,scene.cas[1]);
   ctx.fillStyle = cg; rr(0,0,W,H,70); ctx.fill();
   ctx.strokeStyle='rgba(255,255,255,.35)'; ctx.lineWidth=4; rr(8,8,W-16,H-16,62); ctx.stroke();
 
   // tank water
   ctx.save(); rr(TANK.x,TANK.y,TANK.w,TANK.h,34); ctx.clip();
   const wg = ctx.createLinearGradient(0,TANK.y,0,BOT);
-  wg.addColorStop(0,'#7fe3ff'); wg.addColorStop(.55,'#29a6e0'); wg.addColorStop(1,'#1665b8');
+  wg.addColorStop(0,pal.water[0]); wg.addColorStop(.55,pal.water[1]); wg.addColorStop(1,pal.water[2]);
   ctx.fillStyle = wg; ctx.fillRect(TANK.x,TANK.y,TANK.w,TANK.h);
   // light rays
   ctx.fillStyle='rgba(255,255,255,.07)';
@@ -773,15 +979,18 @@ function draw(){
     const x0 = TANK.x + 120 + i*270 + Math.sin(t*0.4+i)*40;
     ctx.beginPath(); ctx.moveTo(x0,TANK.y); ctx.lineTo(x0+70,TANK.y); ctx.lineTo(x0+220+Math.sin(t*.3+i)*60,BOT); ctx.lineTo(x0+60,BOT); ctx.fill();
   }
-  // floor
-  ctx.fillStyle='#ffe3a3';
-  ctx.beginPath(); ctx.moveTo(TANK.x,BOT+40); FLOOR.forEach(([x,y])=>ctx.lineTo(x,y)); ctx.lineTo(TANK.x+TANK.w,BOT+40); ctx.fill();
-  ctx.strokeStyle='#f0b85c'; ctx.lineWidth=5; ctx.beginPath(); FLOOR.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y)); ctx.stroke();
+  // scenery, back to front: far reef ridges, swimmers, plants, then the sand over their roots
+  scene.reefs.forEach((pts,L)=>{ ctx.fillStyle = pal.reef; ctx.globalAlpha = L ? .28 : .16; smoothFill(pts, TANK.x, TANK.x+TANK.w, BOT+40); });
+  ctx.globalAlpha = .55; scene.jelly.forEach(drawJelly); scene.fish.forEach(drawFish);
+  ctx.globalAlpha = .8; scene.plants.forEach(drawPlant);
+  ctx.globalAlpha = 1;
+  drawSeafloor(pal);
   // nozzles
   for (let k=0;k<2;k++){
     const x = NOZ[k], NY = NOZY[k], on = jets[k].s;   // glow: narrow core fading upward
-    ctx.fillStyle = '#4a5568';
-    ctx.beginPath(); ctx.moveTo(x-30,NY+20); ctx.lineTo(x-12,NY-16); ctx.lineTo(x+12,NY-16); ctx.lineTo(x+30,NY+20); ctx.fill();
+    ctx.fillStyle = '#5b6578';
+    ctx.beginPath(); ctx.moveTo(x-34,NY+22); ctx.quadraticCurveTo(x-20,NY-14,x-12,NY-16); ctx.lineTo(x+12,NY-16); ctx.quadraticCurveTo(x+20,NY-14,x+34,NY+22); ctx.fill();
+    ctx.fillStyle = '#2e3646'; ctx.beginPath(); ctx.ellipse(x, NY-16, 12, 4, 0, 0, Math.PI*2); ctx.fill();
     if (on>0.02){
       const jg = ctx.createLinearGradient(0,NY-16,0,NY-460);
       jg.addColorStop(0,`rgba(255,255,255,${0.45*on})`); jg.addColorStop(1,'rgba(255,255,255,0)');
