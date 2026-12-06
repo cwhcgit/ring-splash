@@ -55,7 +55,7 @@
     <div id="levels"></div>
     <button id="playBtn" class="big">Play</button>
     <button id="donateBtn" class="hidden">Support Ring Splash ♥</button>
-    <p class="hint"><span id="ver"></span><span id="keysHint"> · Keyboard: A / L pump · hold ← → to turn the tank · Esc menu</span></p>
+    <p class="hint"><span id="ver"></span><span id="keysHint"> · Keyboard: A / L pump · hold Q / E or ← / → to turn the tank · Esc pause</span></p>
   </div>
 </div>
 
@@ -99,7 +99,7 @@
 
 <script>
 "use strict";
-const VERSION = "v0.14";   // bump on every push so testers can see which build they have
+const VERSION = "v0.15";   // bump on every push so testers can see which build they have
 const DEBUG = typeof location !== "undefined" && /[?&]debug\b/.test(location.search);   // ?debug: sensor readout and build number in play
 // ---------- World constants ----------
 const W = 1600, H = 900;
@@ -258,14 +258,15 @@ function resize(){
   cv.width = Math.round(innerWidth*dpr); cv.height = Math.round(innerHeight*dpr);
   updateView();
 }
+let visTilt = 0;   // extra on-screen rotation, radians: the key tilt, shown as the toy turning
 function updateView(){
   const ty = screen.orientation && screen.orientation.type;
   if (ty === 'landscape-primary' || ty === 'landscape-secondary') PRIMARY = findPrimary();
   viewRot = (((PRIMARY - screenAngle()) % 360) + 360) % 360;
-  const swap = viewRot % 180 !== 0;
-  const vw = swap ? innerHeight : innerWidth, vh = swap ? innerWidth : innerHeight;
-  scale = Math.min(vw/W, vh/H);
-  VM = new DOMMatrix().translate(innerWidth/2, innerHeight/2).rotate(viewRot).scale(scale).translate(-W/2, -H/2);
+  // fit the (possibly turned) toy inside the window
+  const a = viewRot*Math.PI/180 + visTilt, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+  scale = Math.min(innerWidth/(W*c + H*s), innerHeight/(W*s + H*c));
+  VM = new DOMMatrix().translate(innerWidth/2, innerHeight/2).rotate(viewRot + visTilt*180/Math.PI).scale(scale).translate(-W/2, -H/2);
   VMi = VM.inverse();
 }
 addEventListener('resize', resize);
@@ -275,6 +276,7 @@ let state = 'title', lvlIdx = 0, pegs = [], rings = [], bubbles = [];
 let t = 0, timer = 0, pumps = 0, settle = 0;
 const jets = [0,1].map(()=>({ held:false, s:0, p:1 }));
 let gx = 0, gy = G;
+let keySteer = true;   // true while the keyboard (not a motion sensor) sets the tilt
 let tilt = 0, keyTilt = 0, tiltOn = true, tiltFlip = false, soundOn = true;
 let rawAngle = 0, neutral = 0, haveMotion = false;
 const keys = {};
@@ -759,11 +761,13 @@ function step(dt){
   for (const p of pegs) if (p.move) p.x = p.bx + p.move.amp*TANK.w*Math.sin(t*p.move.speed + p.move.phase);
 
   // tilt: full 360 deg. Gravity always points at the real ground.
-  const kb = keys.ArrowLeft || keys.ArrowRight;
-  if (keys.ArrowLeft) keyTilt -= dt*2.2; else if (keys.ArrowRight) keyTilt += dt*2.2;
+  const kl = keys.ArrowLeft || keys.q, kr = keys.ArrowRight || keys.e;
+  const kb = kl || kr;
+  if (kl) keyTilt -= dt*2.2; else if (kr) keyTilt += dt*2.2;
   else keyTilt -= wrapA(keyTilt)*Math.min(1, dt*2.5);
   keyTilt = wrapA(keyTilt);
-  const target = (tiltOn && haveMotion && !kb) ? wrapA((rawAngle-neutral)*(tiltFlip?-1:1)) : keyTilt;
+  keySteer = !(tiltOn && haveMotion && !kb);
+  const target = keySteer ? keyTilt : wrapA((rawAngle-neutral)*(tiltFlip?-1:1));
   tilt = wrapA(tilt + wrapA(target - tilt)*Math.min(1, dt*12));
   gx = Math.sin(tilt)*G; gy = Math.cos(tilt)*G;
 
@@ -1002,7 +1006,10 @@ function drawSeafloor(pal){
 function draw(){
   ctx.setTransform(1,0,0,1,0,0);
   ctx.fillStyle = '#2a0f1c'; ctx.fillRect(0,0,cv.width,cv.height);
-  if ((((PRIMARY - screenAngle()) % 360) + 360) % 360 !== viewRot) updateView();
+  // With a motion sensor the phone itself turns, so the picture stays put; with keys, turn the
+  // picture by the tilt so the player sees the toy tip over (gravity stays straight down on screen).
+  const wantVis = keySteer ? tilt : 0;
+  if (Math.abs(wantVis - visTilt) > 1e-4 || (((PRIMARY - screenAngle()) % 360) + 360) % 360 !== viewRot){ visTilt = wantVis; updateView(); }
   ctx.setTransform(dpr*VM.a, dpr*VM.b, dpr*VM.c, dpr*VM.d, dpr*VM.e, dpr*VM.f);
 
   if (!scene) scene = buildScene(lvlIdx);
@@ -1251,7 +1258,7 @@ if (!matchMedia('(pointer:fine)').matches) $('keysHint').classList.add('hidden')
 requestAnimationFrame(frame);
 
 // test hook
-window.__game = { get state(){return state;}, get rings(){return rings;}, get pegs(){return pegs;}, jets, keys, get tilt(){return tilt;}, forceTilt(a){ haveMotion=true; tiltOn=true; tiltFlip=false; neutral=0; rawAngle=a; }, get timer(){return timer;}, get state(){return state;}, set state(v){state=v;}, starsFor, scores, levels:LEVELS, floorY, get floorPeaks(){return FLOOR_PEAKS;}, get valleyX(){return VALLEY_X;}, get floor(){return FLOOR;}, setJet(v){JET=v;}, noz:NOZ, loadLevel, startLevel, step, landedCount };
+window.__game = { get state(){return state;}, get rings(){return rings;}, get pegs(){return pegs;}, jets, keys, get tilt(){return tilt;}, get keyTilt(){return keyTilt;}, set keyTilt(v){keyTilt=v;}, forceTilt(a){ haveMotion=true; tiltOn=true; tiltFlip=false; neutral=0; rawAngle=a; }, get timer(){return timer;}, get state(){return state;}, set state(v){state=v;}, starsFor, scores, levels:LEVELS, floorY, get floorPeaks(){return FLOOR_PEAKS;}, get valleyX(){return VALLEY_X;}, get floor(){return FLOOR;}, setJet(v){JET=v;}, noz:NOZ, loadLevel, startLevel, step, landedCount };
 </script>
 </body>
 </html>
